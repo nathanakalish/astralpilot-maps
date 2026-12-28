@@ -71,6 +71,7 @@ jobs:
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add index.json
         git commit -m "Maps of $date"
+        git pull --rebase  # something else may have come since the job began
         git push
     - name: Delete all but the last two
       run: |
