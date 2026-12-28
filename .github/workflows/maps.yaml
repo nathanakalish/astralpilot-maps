@@ -1,0 +1,78 @@
+# Makes the maps from OpenStreetMap once a month. Each run puts them into a release of its own, and index.json says which one devices take:
+# it only changes when all files of the new one are there.
+name: maps
+
+on:
+  schedule:
+    - cron: "17 9 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maps
+
+env:
+  STATES: >-
+    alabama alaska arizona arkansas california colorado connecticut delaware district-of-columbia florida georgia hawaii idaho illinois indiana iowa kansas
+    kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new-hampshire new-jersey new-mexico new-york
+    north-carolina north-dakota ohio oklahoma oregon pennsylvania puerto-rico rhode-island south-carolina south-dakota tennessee texas utah vermont virginia
+    washington west-virginia wisconsin wyoming
+
+jobs:
+  build:
+    if: github.repository == 'nathanakalish/astralpilot-maps'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: nathanakalish/astralpilot
+        ref: dev
+        persist-credentials: false
+    - run: pipx install uv
+    - name: Build
+      run: |
+        PYTHONPATH=. uv run --script openpilot/astralpilot/maps/build.py out \
+          $(printf 'https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf ' $STATES)
+    - uses: actions/upload-artifact@v7
+      with:
+        name: maps
+        path: out
+        retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: maps
+        path: out
+    - name: Publish
+      run: |
+        # GitHub refuses many uploads in a row at times
+        upload() { for _ in 1 2 3 4 5; do gh release upload "$@" --clobber && return; sleep 60; done; return 1; }
+        export -f upload
+        release=$(jq -er .release out/index.json)
+        date=$(jq -er .date out/index.json)
+        gh release create "$release" --draft --title "Maps of $date" --notes \
+          "Made from OpenStreetMap's data of $date. © OpenStreetMap contributors, under the Open Database License (ODbL) 1.0: https://www.openstreetmap.org/copyright"
+        find out -name '*.npz' -print0 | xargs -0 -n 20 bash -c 'upload "$@" || exit 255' _ "$release"
+        gh release edit "$release" --draft=false --latest
+        cp out/index.json index.json
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add index.json
+        git commit -m "Maps of $date"
+        git push
+    - name: Delete all but the last two
+      run: |
+        gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^maps-' | sort -r | tail -n +3 |
+          xargs -r -n 1 gh release delete --yes --cleanup-tag
